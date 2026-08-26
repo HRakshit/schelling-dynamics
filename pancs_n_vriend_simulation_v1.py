@@ -6,7 +6,6 @@ and 44 empty cells. It averages 1,000 independent runs per utility regime,
 prints a live progress bar, saves and displays trajectory graphs, and prints
 a data-driven text interpretation.
 
-Dependencies: standard library plus numpy and matplotlib.
 """
 
 from __future__ import annotations
