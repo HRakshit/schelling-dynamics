@@ -10,7 +10,6 @@ Each paired run starts with exactly the same 12 x 12 allocation for both
 utility regimes: 50 H agents, 50 M agents, and 44 empty cells. The two
 regimes then evolve independently from those matching initial conditions.
 
-Dependencies: Python standard library, numpy, matplotlib.
 """
 
 from __future__ import annotations
