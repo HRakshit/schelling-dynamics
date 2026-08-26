@@ -18,7 +18,6 @@ Outputs:
 from __future__ import annotations
 
 import random
-import time
 from dataclasses import dataclass, field
 
 import matplotlib.pyplot as plt
@@ -333,7 +332,6 @@ def run_minority_sweep(cfg: ExperimentConfig) -> dict:
     results = {}
     for n_h in cfg.n_h_values:
         n_m = cfg.total_agents - n_h
-        # Pre‑allocate arrays for this configuration
         config_data = {
             "n_h": n_h,
             "n_m": n_m,
@@ -372,6 +370,7 @@ def run_minority_sweep(cfg: ExperimentConfig) -> dict:
 # =============================================================================
 
 def mean_and_ci(data: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Mean and 95% CI across axis 0 (runs)."""
     mean = np.nanmean(data, axis=0)
     n = np.sum(~np.isnan(data), axis=0)
     sem = np.nanstd(data, axis=0, ddof=1) / np.sqrt(n)
@@ -383,14 +382,19 @@ def plot_segregation_vs_minority_fraction(results: dict, cfg: ExperimentConfig) 
     n_h_values = sorted(results.keys())
     minority_fractions = [n_h / cfg.total_agents for n_h in n_h_values]
     fig, axes = plt.subplots(1, 3, figsize=(15, 4.5), constrained_layout=True)
+
     for ax, measure in zip(axes, SEGREGATION_MEASURES):
         means = []
         cis = []
         for n_h in n_h_values:
             data = results[n_h]["final"][measure]
-            m, ci = mean_and_ci(data.reshape(1, -1))  # we need overall mean not per sample
-            means.append(m[0])
-            cis.append(ci[0])
+            # Correct computation for a single configuration (1-D array)
+            mean = np.nanmean(data)
+            n_valid = np.sum(~np.isnan(data))
+            ci = 1.96 * np.nanstd(data, ddof=1) / np.sqrt(n_valid) if n_valid > 1 else 0.0
+            means.append(mean)
+            cis.append(ci)
+
         means = np.array(means)
         cis = np.array(cis)
         ax.plot(minority_fractions, means, marker='o', lw=2, color='#17826f')
@@ -401,6 +405,7 @@ def plot_segregation_vs_minority_fraction(results: dict, cfg: ExperimentConfig) 
         ax.set_ylim(*MEASURE_LIMITS[measure])
         ax.grid(alpha=0.3)
         ax.set_title(MEASURE_TITLES[measure], fontweight="bold")
+
     fig.suptitle(
         f"Final segregation vs. minority fraction under P100 utility\n"
         f"{cfg.board_size}x{cfg.board_size}, {cfg.total_agents} agents, {cfg.n_empty} empty cells; "
@@ -420,7 +425,6 @@ def plot_representative_boards(results: dict, cfg: ExperimentConfig,
         # find closest n_h in results
         n_h_closest = min(results.keys(), key=lambda x: abs(x / cfg.total_agents - frac))
         config_data = results[n_h_closest]
-        # choose run with median final Moran's I for this configuration
         moran_vals = config_data["final"]["morans_i"]
         median_val = np.median(moran_vals)
         rep_idx = int(np.argmin(np.abs(moran_vals - median_val)))
@@ -456,19 +460,8 @@ def plot_moran_trajectories(results: dict, cfg: ExperimentConfig,
 
 
 # =============================================================================
-# Tipping point detection and text interpretation
+# Text interpretation
 # =============================================================================
-
-def find_tipping_point(results: dict, measure: str = "morans_i",
-                       threshold: float = 0.3) -> float:
-    """Return the minority fraction at which mean measure first exceeds threshold."""
-    n_h_values = sorted(results.keys())
-    fractions = [n_h / results[n_h]["n_h"] for n_h in n_h_values]  # wait: n_h / total_agents
-    # Better:
-    fractions = [n_h / sum([results[n]["n_m"] + results[n]["n_h"]][0]) for n_h in n_h_values]
-    # Actually results[n_h] has n_m stored; total = n_h + n_m. But easier: use cfg total_agents.
-    # We'll pass cfg.
-    pass
 
 def interpret_results(results: dict, cfg: ExperimentConfig) -> str:
     """Produce a text summary identifying the tipping point."""
@@ -479,16 +472,15 @@ def interpret_results(results: dict, cfg: ExperimentConfig) -> str:
         f"Board: {cfg.board_size}x{cfg.board_size}, {cfg.total_agents} agents, {cfg.n_empty} empty cells."
     )
 
-    # Compute means for each measure across n_h
     n_h_values = sorted(results.keys())
     fractions = np.array([n_h / cfg.total_agents for n_h in n_h_values])
+
     for measure in SEGREGATION_MEASURES:
         means = np.array([np.nanmean(results[n_h]["final"][measure]) for n_h in n_h_values])
         lines.append(f"\n{MEASURE_TITLES[measure]}:")
         for frac, mean in zip(fractions, means):
             lines.append(f"  H fraction = {frac:.2f}: mean = {mean:.3f}")
 
-        # Detect tipping point as steepest increase (max positive difference)
         diffs = np.diff(means)
         if len(diffs) > 0:
             steepest_idx = np.argmax(diffs)
@@ -501,7 +493,6 @@ def interpret_results(results: dict, cfg: ExperimentConfig) -> str:
 
     # Overall reading using Moran's I as primary indicator
     moran_means = np.array([np.nanmean(results[n_h]["final"]["morans_i"]) for n_h in n_h_values])
-    # Threshold-based tipping point: first fraction where Moran's I > 0.3
     threshold = 0.3
     above = fractions[moran_means > threshold]
     if len(above) > 0:
@@ -534,4 +525,3 @@ if __name__ == "__main__":
 
     print("\n" + interpret_results(results, CFG))
     plt.show()
-```
