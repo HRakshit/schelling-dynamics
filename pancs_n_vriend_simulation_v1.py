@@ -261,8 +261,8 @@ def all_measures(board: Board, regime: str) -> dict[str, float]:
 
 MEASURES = ("ghetto_rate", "mix_deviation", "morans_i", "avg_happiness")
 MEASURE_TITLES = {
-    "ghetto_rate": "Ghetto rate (4.2.6)",
-    "mix_deviation": "Mix deviation (4.2.4)",
+    "ghetto_rate": "Ghetto rate",
+    "mix_deviation": "Mix deviation",
     "morans_i": "Moran's I (spatial autocorrelation)",
     "avg_happiness": "Average happiness",
 }
