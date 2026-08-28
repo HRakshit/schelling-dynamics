@@ -2,9 +2,11 @@
 Mixed-utility experiment: H families follow flat (Schelling) utility,
 M families follow P100 utility (Pancs & Vriend 2007).
 
-The town starts with 50 H agents (flat utility), 50 M agents (P100 utility),
-and 44 empty cells. Dynamics proceed by best response given the agent's own
-utility function.
+Runs on three population configurations:
+  1) H=50%, M=50%
+  2) H=30%, M=70%
+  3) H=70%, M=30%
+
 """
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ import random
 import time
 from dataclasses import dataclass, field
 from math import log
+from typing import Dict
 
 import matplotlib.pyplot as plt
 from matplotlib.colors import ListedColormap
@@ -38,6 +41,11 @@ class ExperimentConfig:
     def n_empty(self) -> int:
         return self.board_size**2 - self.n_h - self.n_m
 
+    @property
+    def label(self) -> str:
+        total = self.n_h + self.n_m
+        return f"{self.n_h/total:.0%}-{self.n_m/total:.0%}"
+
     def validate(self) -> None:
         if self.n_h < 0 or self.n_m < 0 or self.n_h + self.n_m > self.board_size**2:
             raise ValueError("Agent counts must be non-negative and fit on the board.")
@@ -45,7 +53,14 @@ class ExperimentConfig:
             raise ValueError("max_steps must be divisible by sample_every.")
 
 
-CFG = ExperimentConfig()
+# Define the three configurations
+BASE_SEED = 123
+CONFIGS = [
+    ExperimentConfig(n_h=50, n_m=50, seed=BASE_SEED),
+    ExperimentConfig(n_h=30, n_m=70, seed=BASE_SEED),
+    ExperimentConfig(n_h=70, n_m=30, seed=BASE_SEED),
+]
+
 EMPTY, H, M = 0, 1, 2
 REGIME = "mixed"   # single scenario name
 
@@ -104,7 +119,11 @@ MEASURE_LIMITS = {
     "neighbour_stability": (0.0, 1.0),
 }
 
-COLORS = {"mixed": "#17826f"}
+CONFIG_COLORS = {
+    "50%-50%": "#17826f",   # teal
+    "30%-70%": "#c65b49",   # red
+    "70%-30%": "#326a9b",   # blue
+}
 
 
 # =============================================================================
@@ -595,13 +614,14 @@ def run_one_dynamics(board: Board, cfg: ExperimentConfig,
     }
 
 
-def print_progress(completed: int, total: int, start_time: float, width: int = 34) -> None:
+def print_progress(completed: int, total: int, start_time: float,
+                   label: str, width: int = 34) -> None:
     fraction = completed / total
     filled = int(width * fraction)
     bar = "#" * filled + "-" * (width - filled)
     elapsed = time.perf_counter() - start_time
     remaining = elapsed * (total - completed) / completed if completed else 0.0
-    message = f"\rProgress [{bar}] {fraction:6.1%}  {completed}/{total} runs  ETA {remaining:5.0f}s"
+    message = f"\r[{label}] Progress [{bar}] {fraction:6.1%}  {completed}/{total} runs  ETA {remaining:5.0f}s"
     print(message, end="", flush=True)
 
 
@@ -611,6 +631,8 @@ def run_mixed_experiment(cfg: ExperimentConfig) -> dict:
     n_samples = cfg.max_steps // cfg.sample_every + 1
     result = {
         "steps": np.arange(0, cfg.max_steps + 1, cfg.sample_every),
+        "n_h": cfg.n_h,           # store actual counts for later interpretation
+        "n_m": cfg.n_m,
         **{measure: np.full((cfg.n_runs, n_samples), np.nan) for measure in MEASURES},
         "final": {measure: np.full(cfg.n_runs, np.nan) for measure in MEASURES},
         "convergence_steps": np.zeros(cfg.n_runs, dtype=int),
@@ -618,14 +640,14 @@ def run_mixed_experiment(cfg: ExperimentConfig) -> dict:
         "move_counts_h": np.zeros(cfg.n_runs, dtype=int),
         "move_counts_m": np.zeros(cfg.n_runs, dtype=int),
         "final_grids": [],
+        "initial_grids": [],
     }
-    initial_grids: list[np.ndarray] = []
     started = time.perf_counter()
 
     for run in range(cfg.n_runs):
         allocation_rng = random.Random(master_rng.randrange(2**63))
         start = random_allocation(cfg, allocation_rng)
-        initial_grids.append(start.grid.copy())
+        result["initial_grids"].append(start.grid.copy())
 
         dynamics_rng = random.Random(master_rng.randrange(2**63))
         outcome = run_one_dynamics(start, cfg, dynamics_rng)
@@ -641,15 +663,14 @@ def run_mixed_experiment(cfg: ExperimentConfig) -> dict:
         result["move_counts_m"][run] = outcome["move_count_m"]
         result["final_grids"].append(outcome["final_grid"])
 
-        print_progress(run + 1, cfg.n_runs, started)
+        print_progress(run + 1, cfg.n_runs, started, cfg.label)
 
     print()
-    result["initial_grids"] = initial_grids
     return result
 
 
 # =============================================================================
-# Visual output
+# Visual output for multiple configurations
 # =============================================================================
 
 def mean_and_ci(data: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -659,88 +680,110 @@ def mean_and_ci(data: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return mean, 1.96 * sem
 
 
-def plot_trajectories(result: dict, cfg: ExperimentConfig) -> plt.Figure:
+def plot_trajectories(all_results: Dict[str, dict], cfg: ExperimentConfig) -> plt.Figure:
     n_measures = len(MEASURES)
     cols = 3
     rows = (n_measures + cols - 1) // cols
     fig, axes = plt.subplots(rows, cols, figsize=(cols*5, rows*3.5), constrained_layout=True)
     axes = np.atleast_1d(axes).flatten()
-    steps = result["steps"]
+
     for idx, measure in enumerate(MEASURES):
         ax = axes[idx]
-        mean, ci = mean_and_ci(result[measure])
-        ax.plot(steps, mean, lw=2.0, color=COLORS[REGIME])
-        ax.fill_between(steps, mean - ci, mean + ci, color=COLORS[REGIME], alpha=0.15)
+        for label, result in all_results.items():
+            steps = result["steps"]
+            mean, ci = mean_and_ci(result[measure])
+            color = CONFIG_COLORS.get(label, "#000000")
+            ax.plot(steps, mean, lw=2.0, color=color, label=label)
+            ax.fill_between(steps, mean - ci, mean + ci, color=color, alpha=0.15)
         ax.set_title(MEASURE_TITLES[measure], fontweight="bold")
         ax.set_xlabel("Best-response step")
         ax.set_ylabel("Mean value")
         if measure in MEASURE_LIMITS:
             ax.set_ylim(*MEASURE_LIMITS[measure])
         ax.grid(alpha=0.2)
+        if idx == 0:
+            ax.legend(title="Configuration")
+
     for idx in range(n_measures, len(axes)):
         axes[idx].set_visible(False)
+
     fig.suptitle(
-        f"Mixed-utility trajectories ({cfg.n_runs:,} runs)\n"
-        f"H: flat utility | M: P100 utility | {cfg.board_size}x{cfg.board_size} grid",
+        f"Mixed-utility trajectories: H flat, M P100\n"
+        f"{cfg.board_size}x{cfg.board_size} grid, {cfg.n_runs} runs per configuration",
         fontsize=14, fontweight="bold")
     return fig
 
 
-def plot_final_distributions(result: dict, cfg: ExperimentConfig) -> plt.Figure:
+def plot_final_distributions(all_results: Dict[str, dict], cfg: ExperimentConfig) -> plt.Figure:
     n_measures = len(MEASURES)
     cols = 3
     rows = (n_measures + cols - 1) // cols
-    fig, axes = plt.subplots(rows, cols, figsize=(cols*5, rows*3.5), constrained_layout=True)
+    fig, axes = plt.subplots(rows, cols, figsize=(cols*5, rows*4), constrained_layout=True)
     axes = np.atleast_1d(axes).flatten()
     rng = np.random.default_rng(cfg.seed)
+
+    config_labels = list(all_results.keys())
+    n_configs = len(config_labels)
+
     for idx, measure in enumerate(MEASURES):
         ax = axes[idx]
-        values = result["final"][measure]
-        # Simple violin with a single group
-        violin = ax.violinplot([values], positions=[0], widths=0.7, showmeans=True)
-        for body in violin["bodies"]:
-            body.set_facecolor(COLORS[REGIME])
+        positions = np.arange(n_configs)
+        datasets = [all_results[label]["final"][measure] for label in config_labels]
+        violin = ax.violinplot(datasets, positions=positions, widths=0.7, showmeans=True)
+        for i, body in enumerate(violin["bodies"]):
+            color = CONFIG_COLORS.get(config_labels[i], "#000000")
+            body.set_facecolor(color)
             body.set_edgecolor("none")
             body.set_alpha(0.55)
         for part in ("cmeans", "cbars", "cmins", "cmaxes"):
             violin[part].set_color("#222222")
-        # jitter
-        jitter = rng.normal(0, 0.04, size=len(values))
-        ax.scatter(np.full(len(values), 0) + jitter, values, s=5, alpha=0.08,
-                   color=COLORS[REGIME], edgecolors="none")
-        ax.set_xticks([0])
-        ax.set_xticklabels([REGIME.upper()])
+
+        for i, values in enumerate(datasets):
+            jitter = rng.normal(0, 0.04, size=len(values))
+            ax.scatter(np.full(len(values), positions[i]) + jitter, values,
+                       s=5, alpha=0.08, color=CONFIG_COLORS.get(config_labels[i], "#000000"),
+                       edgecolors="none")
+
+        ax.set_xticks(positions)
+        ax.set_xticklabels(config_labels)
         if measure in MEASURE_LIMITS:
             ax.set_ylim(*MEASURE_LIMITS[measure])
         ax.set_ylabel("Final value")
         ax.set_title(MEASURE_TITLES[measure], fontweight="bold")
         ax.grid(axis="y", alpha=0.2)
+
     for idx in range(n_measures, len(axes)):
         axes[idx].set_visible(False)
-    fig.suptitle("Final-state distributions across runs", fontsize=14, fontweight="bold")
+
+    fig.suptitle("Final-state distributions by configuration", fontsize=14, fontweight="bold")
     return fig
 
 
-def plot_representative_boards(result: dict, cfg: ExperimentConfig) -> plt.Figure:
-    # Choose run with median Moran's I
-    moran_vals = result["final"]["morans_i"]
-    median_val = np.median(moran_vals)
-    rep_run = int(np.argmin(np.abs(moran_vals - median_val)))
-
-    boards = [
-        ("Random start", result["initial_grids"][rep_run]),
-        ("Mixed-utility final", result["final_grids"][rep_run]),
-    ]
+def plot_representative_boards(all_results: Dict[str, dict], cfg: ExperimentConfig) -> plt.Figure:
+    n_configs = len(all_results)
+    fig, axes = plt.subplots(n_configs, 2, figsize=(8, 3.5 * n_configs), constrained_layout=True)
     cmap = ListedColormap(["#f2f1ed", "#c65b49", "#326a9b"])
-    fig, axes = plt.subplots(1, 2, figsize=(7.5, 4.2), constrained_layout=True)
-    for axis, (title, grid) in zip(axes, boards):
-        axis.imshow(grid, cmap=cmap, vmin=0, vmax=2, interpolation="nearest")
-        axis.set_title(title, fontweight="bold")
-        axis.set_xticks([])
-        axis.set_yticks([])
-        for spine in axis.spines.values():
-            spine.set_color("#666666")
-    fig.suptitle("Representative run (median final Moran's I)", fontsize=13, fontweight="bold")
+
+    for row, (label, result) in enumerate(all_results.items()):
+        moran_vals = result["final"]["morans_i"]
+        median_val = np.median(moran_vals)
+        rep_run = int(np.argmin(np.abs(moran_vals - median_val)))
+
+        ax_start = axes[row, 0]
+        ax_final = axes[row, 1]
+        ax_start.imshow(result["initial_grids"][rep_run], cmap=cmap, vmin=0, vmax=2, interpolation="nearest")
+        ax_final.imshow(result["final_grids"][rep_run], cmap=cmap, vmin=0, vmax=2, interpolation="nearest")
+
+        ax_start.set_title(f"{label} - start", fontweight="bold")
+        ax_final.set_title(f"{label} - final", fontweight="bold")
+        for ax in (ax_start, ax_final):
+            ax.set_xticks([])
+            ax.set_yticks([])
+            for spine in ax.spines.values():
+                spine.set_color("#666666")
+
+    fig.suptitle("Representative boards (median Moran's I run per configuration)",
+                 fontsize=13, fontweight="bold")
     return fig
 
 
@@ -748,73 +791,86 @@ def plot_representative_boards(result: dict, cfg: ExperimentConfig) -> plt.Figur
 # Text interpretation
 # =============================================================================
 
-def bootstrap_ci_of_mean(differences: np.ndarray,
+def bootstrap_ci_of_mean(values: np.ndarray,
                          rng: np.random.Generator,
                          n_boot: int = 3000) -> tuple[float, float]:
-    """Bootstrap 95% CI for the mean of a single sample."""
-    values = differences[~np.isnan(differences)]
-    if len(values) == 0:
+    valid = values[~np.isnan(values)]
+    if len(valid) == 0:
         return (float("nan"), float("nan"))
-    sampled_indices = rng.integers(0, len(values), size=(n_boot, len(values)))
-    boot_means = values[sampled_indices].mean(axis=1)
+    sampled_indices = rng.integers(0, len(valid), size=(n_boot, len(valid)))
+    boot_means = valid[sampled_indices].mean(axis=1)
     return tuple(np.quantile(boot_means, [0.025, 0.975]))
 
 
-def interpret_results(result: dict, cfg: ExperimentConfig) -> str:
-    lines = ["=" * 84, "TEXT INTERPRETATION OF THE MIXED-UTILITY EXPERIMENT", "=" * 84]
+def interpret_results(all_results: Dict[str, dict], cfg: ExperimentConfig) -> str:
+    lines = ["=" * 84, "TEXT INTERPRETATION OF MIXED-UTILITY EXPERIMENT (3 CONFIGURATIONS)", "=" * 84]
     lines.append(
-        f"Design: {cfg.n_runs:,} independent runs. Each run begins with a random "
-        f"{cfg.board_size}x{cfg.board_size} board containing {cfg.n_h} H agents (flat utility), "
-        f"{cfg.n_m} M agents (P100 utility), and {cfg.n_empty} empty cells."
+        f"Design: {cfg.n_runs:,} independent runs per configuration. Each run begins with a random "
+        f"{cfg.board_size}x{cfg.board_size} board. H agents follow flat utility; M agents follow P100.\n"
     )
-    lines.append("Happiness is normalized per agent type (H: 0/1, M: 0..1).\n")
 
     rng = np.random.default_rng(cfg.seed + 999)
-    for measure in MEASURES:
-        values = result["final"][measure]
-        mean_val = np.nanmean(values)
-        low, high = bootstrap_ci_of_mean(values, rng)
+
+    for label, result in all_results.items():
+        # Use actual counts stored in result
+        n_h = result["n_h"]
+        n_m = result["n_m"]
+        lines.append(f"\n### Configuration: {label} (H={n_h}, M={n_m}) ###")
+        lines.append("Mean final values (with 95% bootstrap CI):")
+        for measure in MEASURES:
+            vals = result["final"][measure]
+            mean_val = np.nanmean(vals)
+            low, high = bootstrap_ci_of_mean(vals, rng)
+            lines.append(
+                f"  {MEASURE_TITLES[measure]:<24}  mean {mean_val:.3f}  (CI {low:.3f}–{high:.3f})"
+            )
+        conv = result["convergence_steps"]
+        moves = result["move_counts"]
+        moves_h = result["move_counts_h"]
+        moves_m = result["move_counts_m"]
         lines.append(
-            f"{MEASURE_TITLES[measure]:<24}  mean {mean_val:.3f} "
-            f"(95% bootstrap CI {low:.3f} to {high:.3f})"
+            f"  Median convergence step: {np.median(conv):.0f}; "
+            f"mean moves: {np.mean(moves):.1f} (H: {np.mean(moves_h):.1f}, M: {np.mean(moves_m):.1f})"
+        )
+        wg = np.nanmean(result["final"]["welfare_gap"])
+        ia = np.nanmean(result["final"]["interaction_asymmetry"])
+        lines.append(
+            f"  Welfare gap (H-M): {wg:+.3f}; interaction asymmetry: {ia:+.3f}"
         )
 
-    conv = result["convergence_steps"]
-    moves = result["move_counts"]
-    moves_h = result["move_counts_h"]
-    moves_m = result["move_counts_m"]
-    lines += ["", "CONVERGENCE AND MOBILITY"]
-    lines.append(
-        f"Median convergence at step {np.median(conv):.0f}; "
-        f"mean moves per run {np.mean(moves):.1f} "
-        f"(H: {np.mean(moves_h):.1f}, M: {np.mean(moves_m):.1f})."
-    )
+    lines.append("\n" + "=" * 84)
+    lines.append("COMPARISON ACROSS CONFIGURATIONS")
+    for measure in SEGREGATION_MEASURES:
+        vals_per_cfg = []
+        for label in all_results:
+            vals = all_results[label]["final"][measure]
+            vals_per_cfg.append((label, np.nanmean(vals)))
+        line = f"{MEASURE_TITLES[measure]:<24} "
+        for label, mean_val in vals_per_cfg:
+            line += f"{label}: {mean_val:.3f}  "
+        lines.append(line)
 
-    # Some overall reading
-    lines += ["", "OVERALL READING"]
-    # We can examine welfare gap and interaction asymmetry to comment
-    wg = np.nanmean(result["final"]["welfare_gap"])
-    ia = np.nanmean(result["final"]["interaction_asymmetry"])
-    lines.append(
-        f"Average welfare gap (H - M) = {wg:+.3f}, meaning "
-        f"{'H is on average happier than M' if wg > 0.01 else 'M is on average happier than H' if wg < -0.01 else 'groups have similar average happiness'}."
-    )
-    lines.append(
-        f"Average interaction asymmetry = {ia:+.3f}, indicating "
-        f"{'M is more exposed to H than vice versa' if ia > 0.01 else 'H is more exposed to M than vice versa' if ia < -0.01 else 'symmetric exposure'}."
-    )
-    lines.append(
-        "The mixed-utility setting reveals how asymmetric preferences shape the final "
-        "spatial pattern and welfare distribution."
-    )
+    lines.append("\n" + "=" * 84)
     return "\n".join(lines)
 
 
-if __name__ == "__main__":
-    results = run_mixed_experiment(CFG)
+# =============================================================================
+# Main execution
+# =============================================================================
 
-    fig1 = plot_trajectories(results, CFG)
-    fig2 = plot_final_distributions(results, CFG)
-    fig3 = plot_representative_boards(results, CFG)
-    print("\n" + interpret_results(results, CFG))
+if __name__ == "__main__":
+    all_results = {}
+    for cfg in CONFIGS:
+        print(f"\nRunning configuration: {cfg.label} (H={cfg.n_h}, M={cfg.n_m})")
+        res = run_mixed_experiment(cfg)
+        all_results[cfg.label] = res
+
+    # Generate comparative figures
+    fig1 = plot_trajectories(all_results, CONFIGS[0])
+    fig2 = plot_final_distributions(all_results, CONFIGS[0])
+    fig3 = plot_representative_boards(all_results, CONFIGS[0])
+
+    # Print text interpretation
+    print("\n" + interpret_results(all_results, CONFIGS[0]))
+
     plt.show()
