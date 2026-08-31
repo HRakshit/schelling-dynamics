@@ -697,7 +697,6 @@ def run_one_dynamics(board: Board,
                 move_count_m += 1
             no_move_streak = 0
             occupied[occupied.index(origin)] = destination
-            empty[empty.index(destination)] = origin
         else:
             no_move_streak += 1
 
